@@ -9485,6 +9485,11 @@ function nutrLoadForPatient(pid) {
   const saved = _nutrGetPlan(pid);
   const savedDiv = document.getElementById('nutr-saved-plan');
   const aiResult = document.getElementById('nutr-ai-result');
+  svPullNutritionPlan(pid).then(function (remote) {
+    if (remote && _nutrCurrentPid === pid && (!saved || JSON.stringify(remote) !== JSON.stringify(saved))) {
+      if (savedDiv) { savedDiv.style.display = ''; _nutrRenderPlan(remote); }
+    }
+  });
   if (saved) {
     if (savedDiv) { savedDiv.style.display = ''; _nutrRenderPlan(saved); }
   } else {
@@ -9502,6 +9507,40 @@ function _nutrGetPlan(pid) {
 
 function _nutrSavePlan(pid, plan) {
   localStorage.setItem('sv_nutr_' + pid, JSON.stringify(plan));
+  svPushNutritionPlan(pid, plan); // fire-and-forget: lets the patient's own device receive the plan
+}
+
+// ── Nutrition plan sync (Supabase nutrition_plans table) ──
+// Plans used to live only in the nurse's browser. Pushing them to the shared
+// database means the patient portal on the patient's phone gets the same plan.
+// Every call degrades gracefully: if Supabase is unavailable, localStorage still works.
+async function svPushNutritionPlan(pid, plan) {
+  const sb = svGetClient();
+  if (!sb || !pid) return;
+  try {
+    const { error } = await sb.from('nutrition_plans').upsert({ patient_id: pid, plan: plan, updated_at: new Date().toISOString() }, { onConflict: 'patient_id' });
+    if (error) console.warn('[SyncVitals] plan push failed —', error.message || error);
+  } catch (e) { console.warn('[SyncVitals] plan push threw:', e); }
+}
+async function svDeleteNutritionPlan(pid) {
+  const sb = svGetClient();
+  if (!sb || !pid) return;
+  try { await sb.from('nutrition_plans').delete().eq('patient_id', pid); } catch (e) { console.warn('[SyncVitals] plan delete threw:', e); }
+}
+async function svPullNutritionPlan(pid) {
+  const sb = svGetClient();
+  if (!sb || !pid) return null;
+  try {
+    const { data, error } = await sb.from('nutrition_plans').select('plan,updated_at').eq('patient_id', pid).maybeSingle();
+    if (error || !data || !data.plan) return null;
+    const local = _nutrGetPlan(pid);
+    // keep whichever copy is newer (a plan just built offline in this browser wins until it syncs)
+    if (!local || !local.generatedAt || new Date(data.plan.generatedAt || data.updated_at) >= new Date(local.generatedAt)) {
+      localStorage.setItem('sv_nutr_' + pid, JSON.stringify(data.plan));
+      return data.plan;
+    }
+    return local;
+  } catch (e) { return null; }
 }
 
 async function nutrAIBuild() {
@@ -9683,6 +9722,7 @@ function nutrClear() {
   if (!_nutrCurrentPid) return;
   if (confirm("Remove this patient's nutrition plan?")) {
     localStorage.removeItem('sv_nutr_' + _nutrCurrentPid);
+    svDeleteNutritionPlan(_nutrCurrentPid);
     const savedDiv = document.getElementById('nutr-saved-plan');
     if (savedDiv) savedDiv.style.display = 'none';
     const planDisplay = document.getElementById('nutr-plan-display');

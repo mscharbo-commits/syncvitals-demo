@@ -743,6 +743,18 @@ async function svPushNutritionLog(pid, date) {
   } catch (e) { console.error('[SyncVitals] nutrition push threw an exception:', e); }
 }
 
+// Pulls the nurse's nutrition plan (AI Build or manual) so goals and avoid lists
+// set by the care team apply on the patient's own device, not just the nurse's browser.
+async function svPullNutritionPlan(pid) {
+  const sb = svGetClient();
+  if (!sb) return;
+  try {
+    const { data, error } = await sb.from('nutrition_plans').select('plan').eq('patient_id', pid).maybeSingle();
+    if (error) { console.warn('[SyncVitals] plan pull failed —', error.message || error); return; }
+    if (data && data.plan) localStorage.setItem(nutrKey(pid), JSON.stringify(data.plan));
+  } catch (e) { console.warn('[SyncVitals] plan pull threw:', e); }
+}
+
 // Pulls everything the backend has for this patient into localStorage —
 // called on login so a returning patient (or one switching devices) sees
 // their real history instead of whatever happens to be on this device.
@@ -875,8 +887,8 @@ function launchApp(pid) {
   document.getElementById('s-app').classList.add('active');
   renderDiary();
   console.log('[SyncVitals] Supabase library loaded:', typeof supabase !== 'undefined');
-  svPullNutritionForPatient(pid).then(function () {
-    if (currentPid === pid) renderDiary(); // refresh once real backend data has arrived
+  Promise.all([svPullNutritionForPatient(pid), svPullNutritionPlan(pid)]).then(function () {
+    if (currentPid === pid) renderDiary(); // refresh once real backend data (logs + nurse plan) has arrived
   });
 }
 
