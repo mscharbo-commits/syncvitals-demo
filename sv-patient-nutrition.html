@@ -375,7 +375,16 @@
       <div class="modal-title" id="search-meal-label">Add to Breakfast</div>
       <div class="tab-bar">
         <button class="tab-btn active" onclick="setSearchTab('search',this)">🔍 Search</button>
+        <button class="tab-btn" onclick="setSearchTab('products',this)">🏷️ Brands</button>
         <button class="tab-btn" onclick="setSearchTab('custom',this)">✏️ Custom</button>
+      </div>
+      <div id="search-tab-products" style="display:none">
+        <div class="search-box">
+          <span>🏷️</span>
+          <input id="product-search-input" type="search" placeholder="Brand product or barcode… e.g. Progresso chicken soup"
+                 oninput="searchProductsDebounced(this.value)" onkeydown="if(event.key==='Enter')searchProducts(this.value)" autocomplete="off">
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">Exact packaged products, graded A–E for your conditions · powered by FoodLens</div>
       </div>
       <div id="search-tab-search">
         <div class="search-box">
@@ -1071,10 +1080,126 @@ function openSearch(meal) {
 function closeSearch() { document.getElementById('modal-search').classList.remove('open'); }
 
 function setSearchTab(tab, btn) {
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById('search-tab-search').style.display = tab === 'search' ? '' : 'none';
-  document.getElementById('search-tab-custom').style.display = tab === 'custom' ? '' : 'none';
+  (btn && btn.parentElement ? btn.parentElement : document).querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  document.getElementById('search-tab-search').style.display   = tab === 'search'   ? '' : 'none';
+  document.getElementById('search-tab-products').style.display = tab === 'products' ? '' : 'none';
+  document.getElementById('search-tab-custom').style.display   = tab === 'custom'   ? '' : 'none';
+  const el = document.getElementById('search-results');
+  if (tab === 'products') {
+    el.innerHTML = '<div style="text-align:center;padding:32px;color:var(--muted);font-size:14px">Search a brand product (e.g. "Campbell\'s tomato soup") or type the barcode number from the package.</div>';
+    setTimeout(() => document.getElementById('product-search-input').focus(), 100);
+  } else if (tab === 'search') {
+    searchFoods(document.getElementById('food-search-input').value);
+  }
+}
+
+// ══════════════════════════════════════════════════
+// BRAND PRODUCTS — exact packaged foods via the FoodLens API
+// Values come back per 100 g (baseGrams 100); the portion defaults to the label serving.
+// ══════════════════════════════════════════════════
+const FOODLENS_API = 'https://foodlens-dun.vercel.app/api';
+let _flResults = [];
+let _flTimer = null;
+let _flSeq = 0;
+
+function _flEsc(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// map SyncVitals conditions to FoodLens health profiles so rankings fit the patient
+function _flProfile(pid) {
+  const map = { HTN:'bp', CHF:'heart', CKD:'kidney', Diabetes:'diabetes' };
+  const conds = (PATIENTS[pid] && PATIENTS[pid].conditions) || [];
+  const keys = conds.map(c => map[c]).filter(Boolean);
+  if (conds.includes('CHF')) keys.push('bp');
+  return [...new Set(keys)].join(',');
+}
+
+const _FL_GRADE_COLORS = { A:'#1a9850', B:'#66bd63', C:'#f4a91c', D:'#f46d43', E:'#d73027' };
+function _flBadge(g) {
+  return g ? `<span style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;background:${_FL_GRADE_COLORS[g]||'#999'};color:#fff;font-weight:800;font-size:14px;flex-shrink:0">${g}</span>` : '';
+}
+
+function searchProductsDebounced(q) {
+  clearTimeout(_flTimer);
+  if (/^\d{8,14}$/.test(q.trim())) return; // wait for Enter on barcodes
+  _flTimer = setTimeout(() => searchProducts(q), 600);
+}
+
+async function searchProducts(query) {
+  clearTimeout(_flTimer);
+  const q = (query || '').trim();
+  const el = document.getElementById('search-results');
+  if (q.length < 3) return;
+  const seq = ++_flSeq;
+  // a barcode goes straight to the product
+  if (/^\d{8,14}$/.test(q)) { _flResults = [{ code: q, name: 'Barcode ' + q }]; return selectProduct(0); }
+  el.innerHTML = '<div style="text-align:center;padding:32px;color:var(--muted);font-size:14px">Searching brand products…</div>';
+  try {
+    const prof = _flProfile(currentPid);
+    const r = await fetch(FOODLENS_API + '/search?quick=1&q=' + encodeURIComponent(q) + (prof ? '&profile=' + prof : ''));
+    const d = await r.json();
+    if (seq !== _flSeq) return; // a newer search is running
+    _flResults = (d.ranked || []).slice(0, 20);
+    if (!_flResults.length) {
+      el.innerHTML = `<div style="text-align:center;padding:24px;color:var(--muted);font-size:14px">${_flEsc(d.message || 'No products found.')}<br><span style="font-size:12px">Try a shorter name, or the Search tab for generic foods</span></div>`;
+      return;
+    }
+    el.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px 2px 8px">Best match for your health first</div>' + _flResults.map((f, i) => `
+      <div class="food-result" onclick="selectProduct(${i})" style="cursor:pointer;gap:10px">
+        ${_flBadge(f.grade)}
+        <div style="flex:1;min-width:0">
+          <div class="food-result-name">${_flEsc(f.name)}</div>
+          <div class="food-result-detail">${_flEsc(f.brand || '')}${f.serving ? ' · ' + _flEsc(f.serving) : ''}${f.sodiumServing != null ? ' · ' + f.sodiumServing + 'mg Na' : ''}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <div class="food-result-cals">${f.kcalServing != null ? f.kcalServing + ' cal' : (f.kcal100 != null ? f.kcal100 + ' cal/100g' : '')}</div>
+          <span style="font-size:18px;color:var(--teal);font-weight:700">›</span>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    if (seq !== _flSeq) return;
+    el.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted);font-size:14px">Brand search is unavailable right now.<br><span style="font-size:12px">Use the Search or Custom tab instead.</span></div>';
+  }
+}
+
+// FoodLens result -> diary food (per 100 g, like a custom food with baseGrams 100)
+function _flToFood(d) {
+  const r = d.result || {}, p = d.product || {}, n = r.per100 || {};
+  const sq = r.servingQuantity > 0 ? Math.round(r.servingQuantity) : 100;
+  const brand = (p.brand || '').split(',')[0].trim();
+  const name = p.name || 'Product';
+  return {
+    id: 'fl_' + p.code,
+    name: brand && !name.toLowerCase().includes(brand.toLowerCase()) ? brand + ' ' + name : name,
+    portion: (r.servingQuantity > 0 ? '1 serving' : '100 g') + ' (' + sq + 'g)',
+    cal: n.kcal || 0, sodium: n.sodiumMg || 0, potassium: n.potassiumMg || 0, protein: n.proteinG || 0,
+    carbs: n.carbsG || 0, sugar: n.sugarG || 0, fat: n.fatG || 0, phosphorus: n.phosphorusMg || 0,
+    baseGrams: 100,
+    source: 'foodlens', code: p.code, grade: r.grade || null, score: r.score,
+    servingGrams: sq,
+    potassiumOnLabel: n.potassiumMg != null, phosphorusOnLabel: n.phosphorusMg != null,
+    ingredients: ((r.analysis && r.analysis.items) || []).map(i => i.name),
+  };
+}
+
+async function selectProduct(i) {
+  const pick = _flResults[i];
+  if (!pick) return;
+  const el = document.getElementById('search-results');
+  el.innerHTML = '<div style="text-align:center;padding:32px;color:var(--muted);font-size:14px">Checking ' + _flEsc(pick.name) + ' against your plan…</div>';
+  try {
+    const prof = _flProfile(currentPid);
+    const r = await fetch(FOODLENS_API + '/analyze?quick=1&code=' + encodeURIComponent(pick.code) + (prof ? '&profile=' + prof : ''));
+    const d = await r.json();
+    if (d.status !== 'ok') { el.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted);font-size:14px">' + _flEsc(d.message || 'Product not found.') + '</div>'; return; }
+    const food = _flToFood(d);
+    pendingFood = food;
+    document.getElementById('modal-search').classList.remove('open');
+    const rule = checkFoodAgainstRules(food.name, currentPid) || checkProductAgainstRules(food, currentPid);
+    if (rule) showFlagModal(food, rule); else openPortion(food);
+  } catch (e) {
+    el.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted);font-size:14px">Couldn\'t load that product. Try again, or use the Custom tab.</div>';
+  }
 }
 
 function searchFoods(query) {
@@ -1282,6 +1407,37 @@ function checkFoodAgainstRules(foodName, pid) {
 }
 
 let _flagRule = null;
+
+// Ingredient- and label-aware checks for exact products (name keywords can't see these):
+// phosphate additives and potassium chloride (salt substitute) for CKD, per-serving sodium for HTN/CHF,
+// per-serving sugar for Diabetes. Returns the first matching rule (same shape as getAvoidRules), or null.
+function checkProductAgainstRules(food, pid) {
+  if (!food || !food.ingredients) return null;
+  const conds = (PATIENTS[pid] && PATIENTS[pid].conditions) || [];
+  const ing = food.ingredients.map(x => String(x).toLowerCase());
+  const g = food.servingGrams || 100;
+  const per = v => Math.round((v || 0) * g / (food.baseGrams || 100));
+  const sodium = per(food.sodium), sugar = per(food.sugar), potassium = per(food.potassium), phos = per(food.phosphorus);
+  if (conds.includes('CKD')) {
+    const ph = ing.find(x => /phosphat|phosphoric/.test(x));
+    if (ph) return { source:'CKD', keywords:[ph],
+      reason:'Contains a phosphate additive (' + ph + '). Phosphorus from additives is almost fully absorbed, unlike the phosphorus in natural foods, and it is usually not listed on the label.',
+      clinical:'Phosphate additives are a hidden phosphorus source for CKD. Look for products without "phos" in the ingredient list.' };
+    const kcl = ing.find(x => /potassium chloride/.test(x));
+    if (kcl) return { source:'CKD', keywords:[kcl],
+      reason:'Contains potassium chloride, a salt substitute that adds potassium. With CKD your kidneys may not clear the extra potassium.',
+      clinical:'"Low sodium" and "reduced salt" products often swap salt for potassium chloride. Check with your care team before using them.' };
+    if (food.potassiumOnLabel && potassium > 400) return { source:'CKD', keywords:[],
+      reason:'High potassium: about ' + potassium + 'mg per serving.', clinical:'CKD potassium limit is typically 2,000–3,000mg/day.' };
+  }
+  const naLimit = conds.includes('CHF') ? 480 : conds.includes('HTN') ? 600 : null;
+  if (naLimit && sodium > naLimit) return { source: conds.includes('CHF') ? 'CHF' : 'HTN', keywords:[],
+    reason:'High sodium: about ' + sodium + 'mg per serving (' + g + 'g). That is a large share of your daily sodium limit in one item.',
+    clinical: (conds.includes('CHF') ? 'CHF sodium limit: 1,500mg/day.' : 'Blood pressure sodium goal: about 1,500–2,300mg/day.') + ' Look for "low sodium" versions (140mg or less per serving).' };
+  if (conds.includes('Diabetes') && sugar > 15) return { source:'Diabetes', keywords:[],
+    reason:'High sugar: about ' + sugar + 'g per serving.', clinical:'Pair with protein or fiber, or choose a lower-sugar version to avoid a glucose spike.' };
+  return null;
+}
 
 function showFlagModal(food, rule) {
   _flagRule = rule;
@@ -1600,6 +1756,7 @@ document.getElementById('modal-portion').addEventListener('click', e => {
 
 function confirmAddFood() {
   if (!pendingFood || !selectedPortion) return;
+  const addedName = pendingFood.name; // closePortion() clears pendingFood before the toast
   const log = getLog(currentPid, currentDate);
   const entry = {
     ...pendingFood,
@@ -1616,7 +1773,7 @@ function confirmAddFood() {
     closePortion();
     renderDiary();
     checkAlerts(log);
-    showToast('Updated ' + pendingFood.name);
+    showToast('Updated ' + addedName);
     _editMeal = null; _editIndex = null;
   } else {
     // ADD MODE — push new entry
@@ -1626,7 +1783,7 @@ function confirmAddFood() {
     closePortion();
     renderDiary();
     checkAlerts(log);
-    showToast('Added ' + pendingFood.name);
+    showToast('Added ' + addedName);
   }
   pendingFood = null;
   selectedPortion = null;
