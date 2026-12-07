@@ -3240,11 +3240,10 @@ async function runAICarePlanAnalysis(fileName, content) {
   const prompt = 'You are a clinical director reviewing an uploaded care plan document.\n\nFile: ' + fileName + '\n\nContent preview:\n' + content + '\n\nProvide a brief clinical summary (3-5 sentences) of what this care plan covers, what conditions it addresses, and key nursing interventions. Then list the primary condition(s) it targets. Keep it concise and clinical.';
 
   try {
-    const resp = await fetch('https://api.anthropic.com/v1/messages', {
+    const resp = await fetch('/api/ai-assistant', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 400,
-        messages: [{ role: 'user', content: prompt }] })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxTokens: 400, messages: [{ role: 'user', content: prompt }] })
     });
     if (!resp.ok) throw new Error('API error');
     const data = await resp.json();

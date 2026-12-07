@@ -4,6 +4,8 @@
 // this function attaches the key and forwards the request, and hands back
 // Anthropic's raw response. Mirrors the pattern already used by
 // api/nutrition-plan.js.
+const { callAnthropic } = require('./_claude');
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
@@ -30,28 +32,12 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const upstream = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify({
-        model: 'claude-sonnet-5',
-        max_tokens: maxTokens,
-        system: system || undefined,
-        messages: messages
-      })
-    });
-
-    const data = await upstream.json();
-    if (!upstream.ok) {
-      console.error('Anthropic API error', upstream.status, JSON.stringify(data));
-      res.status(upstream.status).json({ error: (data && data.error && data.error.message) || 'Upstream API error' });
+    const r = await callAnthropic({ max_tokens: maxTokens, system: system || undefined, messages: messages });
+    if (!r.ok) {
+      res.status(r.status || 500).json({ error: (r.data && r.data.error && r.data.error.message) || 'Upstream API error' });
       return;
     }
-    res.status(200).json(data);
+    res.status(200).json(r.data);
   } catch (err) {
     console.error('ai-assistant proxy error', err);
     res.status(500).json({ error: (err && err.message) || 'Server error contacting Anthropic API' });
