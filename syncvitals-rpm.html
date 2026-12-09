@@ -9688,7 +9688,35 @@ function _nutrRenderPlan(plan) {
     html += '</div>';
   }
   html += '</div>';
+  html += '<div id="nutr-recipe-ideas" style="margin-top:10px"></div>';
   el.innerHTML = html;
+  _nutrLoadRecipeIdeas(plan);
+}
+
+// ── Recipe ideas that fit this plan (FoodLens recipe API, checked per serving) ──
+const _NUTR_FOODLENS = 'https://foodlens-dun.vercel.app/api';
+async function _nutrLoadRecipeIdeas(plan) {
+  const box = document.getElementById('nutr-recipe-ideas');
+  if (!box) return;
+  const p = svPatients ? svPatients.find(x => x.id === _nutrCurrentPid) : null;
+  const conds = (p && p.conditions) || [];
+  const c = new Set(), d = new Set();
+  conds.forEach(x => { if (x === 'HTN') c.add('bp'); if (x === 'CHF') { c.add('heart'); c.add('bp'); } if (x === 'CKD') c.add('kidney'); if (x === 'DM' || x === 'Diabetes') c.add('diabetes'); });
+  const fw = String(plan.framework || '').toLowerCase();
+  if (/dash/.test(fw)) d.add('dash'); if (/mediterr/.test(fw)) d.add('mediterranean'); if (/low sodium/.test(fw)) d.add('low_sodium');
+  if (/kidney|renal/.test(fw)) c.add('kidney'); if (/cardiac/.test(fw)) c.add('heart'); if (/diabet|ada/.test(fw)) c.add('diabetes');
+  box.innerHTML = '<div style="font-size:11px;color:#888">Loading recipe ideas that fit this plan…</div>';
+  try {
+    const q = new URLSearchParams(Object.entries({ conditions: [...c].join(','), diets: [...d].join(','), meal: 'dinner' }).filter(([, v]) => v));
+    const r = await fetch(_NUTR_FOODLENS + '/recipes?' + q);
+    const j = await r.json();
+    const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    if (j.status !== 'ok') { box.innerHTML = '<div style="font-size:11px;color:#888">Recipe ideas: ' + esc(j.message || 'unavailable') + '</div>'; return; }
+    const rows = j.recipes.slice(0, 5).map(x => '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #eef"><a href="' + esc(x.url) + '" target="_blank" rel="noopener" style="color:#1A3A6E;font-weight:600;font-size:12px;text-decoration:none">' + esc(x.title) + ' ↗</a><span style="font-size:11px;color:#666;white-space:nowrap">' + (x.perServing.kcal ?? '–') + ' cal · ' + (x.perServing.sodiumMg ?? '–') + ' mg Na' + (c.has('kidney') ? ' · ' + (x.perServing.potassiumMg ?? '–') + ' mg K · ' + (x.perServing.phosphorusMg ?? '–') + ' mg P' : '') + '</span></div>').join('');
+    box.innerHTML = '<div style="background:#fff;border:1px solid #D0D8F0;border-radius:10px;padding:10px 12px"><div style="font-size:12px;font-weight:700;color:#1A3A6E;margin-bottom:4px">🥗 Dinner ideas that fit this plan</div>' +
+      (rows || '<div style="font-size:11px;color:#888">No recipes met every limit on this page.</div>') +
+      '<div style="font-size:10px;color:#999;margin-top:6px">Checked per serving against the patient\'s conditions. The patient sees these, plus a weekly meal plan, under Recipes in their app. ' + esc(j.attribution || '') + '</div></div>';
+  } catch (e) { box.innerHTML = '<div style="font-size:11px;color:#888">Recipe ideas are unavailable right now.</div>'; }
 }
 
 function _nutrGetPredScores(pid) {

@@ -336,6 +336,9 @@
   <div id="page-profile" class="page-content" style="display:none">
     <!-- Profile content injected by JS -->
   </div>
+  <div id="page-recipes" class="page-content" style="display:none">
+    <!-- Recipes content injected by JS -->
+  </div>
   <div id="page-meds" class="page-content" style="display:none">
     <!-- Medication confirmation content injected by JS -->
   </div>
@@ -353,6 +356,10 @@
     <button class="nav-item" onclick="showPage('trends',this)">
       <div class="nav-icon">📊</div>
       <div class="nav-label">Trends</div>
+    </button>
+    <button class="nav-item" onclick="showPage('recipes',this)">
+      <div class="nav-icon">🥗</div>
+      <div class="nav-label">Recipes</div>
     </button>
     <button class="nav-item" onclick="showPage('meds',this)">
       <div class="nav-icon">💊</div>
@@ -905,7 +912,7 @@ function launchApp(pid) {
 // PAGE NAVIGATION
 // ══════════════════════════════════════════════════
 function showPage(name, btn) {
-  ['diary','activity','trends','profile','meds'].forEach(p => {
+  ['diary','activity','trends','profile','meds','recipes'].forEach(p => {
     document.getElementById('page-'+p).style.display = p === name ? '' : 'none';
   });
   document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
@@ -915,6 +922,7 @@ function showPage(name, btn) {
   if (name === 'trends')   renderTrends();
   if (name === 'profile')  renderProfile();
   if (name === 'meds')     renderMedsPage();
+  if (name === 'recipes')  renderRecipesPage();
 }
 
 // ══════════════════════════════════════════════════
@@ -1407,6 +1415,124 @@ function checkFoodAgainstRules(foodName, pid) {
 }
 
 let _flagRule = null;
+
+
+// ══════════════════════════════════════════════════
+// RECIPES & WEEKLY MEAL PLAN — condition-matched recipes from the FoodLens recipe API
+// ══════════════════════════════════════════════════
+let _rcTab = 'ideas', _rcMeal = 'dinner', _rcList = [], _rcPlan = null;
+
+// Patient conditions + the nurse's plan framework -> FoodLens recipe filters
+function _rcQuery(pid) {
+  const conds = (PATIENTS[pid] && PATIENTS[pid].conditions) || [];
+  const plan = getNutrPlan(pid);
+  const fw = String((plan && plan.framework) || '').toLowerCase();
+  const c = new Set(_flProfile(pid).split(',').filter(Boolean));
+  const d = new Set();
+  if (/dash/.test(fw)) d.add('dash');
+  if (/mediterr/.test(fw)) d.add('mediterranean');
+  if (/low sodium|low-sodium/.test(fw)) d.add('low_sodium');
+  if (/kidney|renal/.test(fw)) c.add('kidney');
+  if (/cardiac|heart/.test(fw)) c.add('heart');
+  if (/diabet|ada/.test(fw)) c.add('diabetes');
+  return { conditions: [...c].join(','), diets: [...d].join(','), framework: plan && plan.framework };
+}
+const _rcLabel = { bp: 'Blood pressure', heart: 'Heart', diabetes: 'Blood sugar', kidney: 'Kidney' };
+
+function renderRecipesPage() {
+  const q = _rcQuery(currentPid);
+  const chips = q.conditions.split(',').filter(Boolean).map(k => `<span class="badge teal" style="margin:2px">${_rcLabel[k]}</span>`).join('') + (q.framework ? `<span class="badge" style="margin:2px">${_flEsc(q.framework)}</span>` : '');
+  document.getElementById('page-recipes').innerHTML = `
+    <div class="card">
+      <div class="card-title">Recipes for your plan</div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Every recipe is checked per serving against your care plan.</div>
+      <div>${chips || '<span style="font-size:12px;color:var(--muted)">No conditions on file — showing balanced recipes.</span>'}</div>
+      <div class="tab-bar" style="margin-top:10px">
+        <button class="tab-btn ${_rcTab === 'ideas' ? 'active' : ''}" onclick="_rcSetTab('ideas')">💡 Ideas</button>
+        <button class="tab-btn ${_rcTab === 'week' ? 'active' : ''}" onclick="_rcSetTab('week')">📅 This week</button>
+      </div>
+      ${_rcTab === 'ideas' ? `<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">${['breakfast', 'lunch', 'dinner', 'snack'].map(m => `<button class="tab-btn ${_rcMeal === m ? 'active' : ''}" style="flex:1" onclick="_rcSetMeal('${m}')">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div>`
+        : `<button class="btn-primary teal" style="margin-top:10px" onclick="_rcBuildWeek()">${_rcPlan ? 'Shuffle my week' : 'Build my week'}</button>`}
+    </div>
+    <div id="rc-out"></div>`;
+  if (_rcTab === 'ideas') _rcLoadIdeas(); else _rcRenderWeek();
+}
+function _rcSetTab(t) { _rcTab = t; renderRecipesPage(); }
+function _rcSetMeal(m) { _rcMeal = m; renderRecipesPage(); }
+
+function _rcNut(n, conds) {
+  const parts = [(n.kcal ?? '–') + ' cal', (n.sodiumMg ?? '–') + 'mg Na', (n.carbsG ?? '–') + 'g carbs', (n.proteinG ?? '–') + 'g prot'];
+  if (conds.includes('kidney')) parts.push((n.potassiumMg ?? '–') + 'mg K', (n.phosphorusMg ?? '–') + 'mg P');
+  return parts.join(' · ');
+}
+function _rcCard(r, meal, key) {
+  const conds = _rcQuery(currentPid).conditions;
+  return `<div class="food-result" style="gap:10px;align-items:flex-start">
+    ${r.image ? `<img src="${_flEsc(r.image)}" alt="" style="width:56px;height:56px;border-radius:10px;object-fit:cover;flex-shrink:0" loading="lazy">` : ''}
+    <div style="flex:1;min-width:0">
+      <div class="food-result-name">${_flEsc(r.title)}</div>
+      <div class="food-result-detail">${_rcNut(r.perServing, conds)} · per serving</div>
+      <div style="margin-top:4px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="tab-btn active" style="flex:none;padding:4px 10px" onclick="_rcLog('${key}','${meal}')">+ Log to ${meal}</button>
+        <a href="${_flEsc(r.url)}" target="_blank" rel="noopener" style="font-size:12px;color:var(--teal);font-weight:600">Full recipe ↗</a>
+      </div>
+    </div></div>`;
+}
+const _rcIndex = new Map();
+async function _rcLoadIdeas() {
+  const el = document.getElementById('rc-out');
+  el.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);font-size:14px">Finding recipes that fit your plan…</div>';
+  const q = _rcQuery(currentPid);
+  try {
+    const r = await fetch(FOODLENS_API + '/recipes?' + new URLSearchParams(Object.entries({ conditions: q.conditions, diets: q.diets, meal: _rcMeal }).filter(([, v]) => v)));
+    const d = await r.json();
+    if (d.status !== 'ok') { el.innerHTML = `<div class="card" style="font-size:14px;color:var(--muted)">${_flEsc(d.message || 'Recipes are unavailable right now.')}</div>`; return; }
+    _rcList = d.recipes.slice(0, 15);
+    _rcList.forEach((x, i) => _rcIndex.set('i' + i, x));
+    el.innerHTML = `<div class="card">${_rcList.length ? _rcList.map((x, i) => _rcCard(x, _rcMeal, 'i' + i)).join('') : '<div style="font-size:14px;color:var(--muted)">No recipes met every limit on this page. Try another meal.</div>'}
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">${_flEsc(d.attribution || '')} · via FoodLens</div></div>`;
+  } catch (e) { el.innerHTML = '<div class="card" style="font-size:14px;color:var(--muted)">Recipes are unavailable right now.</div>'; }
+}
+async function _rcBuildWeek() {
+  const el = document.getElementById('rc-out');
+  el.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);font-size:14px">Building your week…</div>';
+  const q = _rcQuery(currentPid), goals = getGoals(currentPid);
+  try {
+    const r = await fetch(FOODLENS_API + '/recipes?' + new URLSearchParams(Object.entries({ plan: 1, days: 7, kcal: goals.calories || 2000, conditions: q.conditions, diets: q.diets }).filter(([, v]) => v)));
+    const d = await r.json();
+    if (d.status !== 'ok') { el.innerHTML = `<div class="card" style="font-size:14px;color:var(--muted)">${_flEsc(d.message || 'The meal planner is unavailable right now.')}</div>`; return; }
+    _rcPlan = d;
+    try { localStorage.setItem('sv_mealplan_' + currentPid, JSON.stringify(d)); } catch (e) {}
+    renderRecipesPage();
+  } catch (e) { el.innerHTML = '<div class="card" style="font-size:14px;color:var(--muted)">The meal planner is unavailable right now.</div>'; }
+}
+function _rcRenderWeek() {
+  if (!_rcPlan) { try { _rcPlan = JSON.parse(localStorage.getItem('sv_mealplan_' + currentPid) || 'null'); } catch (e) {} }
+  const el = document.getElementById('rc-out');
+  if (!_rcPlan) { el.innerHTML = '<div class="card" style="font-size:14px;color:var(--muted)">Tap "Build my week" for 7 days of meals sized to your calorie goal and checked against your plan.</div>'; return; }
+  const conds = _rcQuery(currentPid).conditions;
+  el.innerHTML = _rcPlan.days.map(day => `<div class="card">
+      <div class="card-title" style="display:flex;justify-content:space-between"><span>Day ${day.day}</span><span style="font-size:12px;color:var(--muted);font-weight:500">${day.totals.kcal ?? '–'} cal · ${day.totals.sodiumMg != null ? Math.round(day.totals.sodiumMg) : '–'}mg Na</span></div>
+      ${day.meals.map((m, j) => { if (!m.recipe) return ''; const key = 'w' + day.day + '_' + j; _rcIndex.set(key, { ...m.recipe, _portions: m.portions }); return _rcCard(m.recipe, m.meal, key); }).join('')}
+      ${day.warnings && day.warnings.length ? `<div style="font-size:12px;color:#A32D2D;margin-top:6px">${day.warnings.map(_flEsc).join('<br>')}</div>` : ''}
+    </div>`).join('') + `<div style="font-size:11px;color:var(--muted);text-align:center;margin:8px 0 16px">${_flEsc(_rcPlan.attribution || '')} · via FoodLens</div>`;
+}
+// Log a recipe serving to today's diary, through the same flag + portion flow as any food
+function _rcLog(key, meal) {
+  const r = _rcIndex.get(key); if (!r) return;
+  const n = r.perServing;
+  const food = {
+    id: 'rc_' + r.id, name: r.title, portion: '1 serving (100g)', baseGrams: 100,
+    cal: n.kcal || 0, sodium: n.sodiumMg || 0, potassium: n.potassiumMg || 0, protein: n.proteinG || 0,
+    carbs: n.carbsG || 0, sugar: n.sugarG || 0, fat: n.fatG || 0, phosphorus: n.phosphorusMg || 0,
+    source: 'recipe', url: r.url, servingGrams: 100 * (r._portions || 1),
+    ingredients: (r.ingredients || []).map(i => i.food).filter(Boolean),
+  };
+  searchMeal = meal === 'snack' ? 'snacks' : meal;
+  pendingFood = food;
+  const rule = checkFoodAgainstRules(food.name + ' ' + food.ingredients.join(' '), currentPid);
+  if (rule) showFlagModal(food, rule); else openPortion(food);
+}
 
 // Ingredient- and label-aware checks for exact products (name keywords can't see these):
 // phosphate additives and potassium chloride (salt substitute) for CKD, per-serving sodium for HTN/CHF,
