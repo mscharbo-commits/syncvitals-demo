@@ -1072,6 +1072,14 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
           </div>
           <div id="nutr-plan-display"></div>
         </div>
+        <!-- Weekly AI nutrition assessment (FoodLens coach API; numbers computed from the patient's last 7 days) -->
+        <div id="nutr-weekly" style="margin-top:12px;background:#fff;border:1px solid #D0D8F0;border-radius:10px;padding:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <div style="font-size:12px;font-weight:700;color:var(--sv-navy)">🧠 Weekly AI Assessment</div>
+            <button onclick="nutrWeeklyAssessment()" id="nutr-weekly-btn" style="font-size:11px;padding:5px 10px;border-radius:5px;border:none;background:linear-gradient(135deg,#1A3A6E,#2E5AA8);color:#fff;cursor:pointer">Generate</button>
+          </div>
+          <div id="nutr-weekly-out" style="font-size:12px;color:#888;margin-top:6px">Summarizes the last 7 days of the patient's food log against their goals: flags, trends, follow-ups and a message you can send.</div>
+        </div>
 
       
         </div><!-- end nutr-guidelines-view -->
@@ -9717,6 +9725,58 @@ async function _nutrLoadRecipeIdeas(plan) {
       (rows || '<div style="font-size:11px;color:#888">No recipes met every limit on this page.</div>') +
       '<div style="font-size:10px;color:#999;margin-top:6px">Checked per serving against the patient\'s conditions. The patient sees these, plus a weekly meal plan, under Recipes in their app. ' + esc(j.attribution || '') + '</div></div>';
   } catch (e) { box.innerHTML = '<div style="font-size:11px;color:#888">Recipe ideas are unavailable right now.</div>'; }
+}
+
+
+// ── Weekly AI nutrition assessment (nurse view) ──
+function _nutrWeekDays(pid) {
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 864e5).toISOString().split('T')[0];
+    let log = null; try { log = JSON.parse(localStorage.getItem('sv_nutr_log_' + pid + '_' + d) || 'null'); } catch (e) {}
+    const t = { calories: 0, sodium: 0, potassium: 0, phosphorus: 0, carbs: 0, sugar: 0, protein: 0 }, items = [];
+    if (log) ['breakfast', 'lunch', 'dinner', 'snacks'].forEach(m => (log[m] || []).forEach(it => {
+      const k = (it.grams || 0) / (it.baseGrams || 100);
+      t.calories += (it.cal || 0) * k; t.sodium += (it.sodium || 0) * k; t.potassium += (it.potassium || 0) * k; t.phosphorus += (it.phosphorus || 0) * k;
+      t.carbs += (it.carbs || 0) * k; t.sugar += (it.sugar || 0) * k; t.protein += (it.protein || 0) * k;
+      items.push({ name: it.name, meal: m, sodium: Math.round((it.sodium || 0) * k) });
+    }));
+    Object.keys(t).forEach(k => t[k] = Math.round(t[k]));
+    days.push({ date: d, totals: t, items });
+  }
+  return days;
+}
+async function nutrWeeklyAssessment() {
+  if (!_nutrCurrentPid && activePatientId) _nutrCurrentPid = activePatientId;
+  const out = document.getElementById('nutr-weekly-out'); if (!out) return;
+  if (!_nutrCurrentPid) { out.textContent = 'Open a patient first.'; return; }
+  const p = svPatients ? svPatients.find(x => x.id === _nutrCurrentPid) : null;
+  const plan = _nutrGetPlan(_nutrCurrentPid) || {};
+  const g = plan.goals || {};
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  out.innerHTML = '<span style="color:#888">Analyzing the last 7 days…</span>';
+  const ctx = { firstName: p && p.name ? p.name.split(' ')[0] : null, conditions: (p && p.conditions) || [],
+    goals: { calories: g.calories, sodium: g.sodium, potassium: g.potassium, phosphorus: g.phosphorus, carbs: g.carbs, sugar: g.sugar, protein: g.protein },
+    avoid: g.avoid || null, days: _nutrWeekDays(_nutrCurrentPid) };
+  Object.keys(ctx.goals).forEach(k => { if (ctx.goals[k] == null) delete ctx.goals[k]; });
+  try {
+    const r = await fetch(_NUTR_FOODLENS + '/coach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'weekly', app: 'syncvitals', audience: 'nurse', context: ctx }) });
+    const j = await r.json();
+    if (j.status !== 'ok') { out.innerHTML = esc(j.message || 'Assessment unavailable.'); return; }
+    const a = j.assessment || {}, s = j.stats || {};
+    const col = { high: '#C62828', medium: '#B5651D', low: '#2E7D32' };
+    const goals = (s.goals || []).map(x => '<tr><td style="padding:2px 8px 2px 0">' + esc(x.nutrient) + '</td><td style="padding:2px 8px">' + x.average.toLocaleString() + ' ' + esc(x.unit) + '</td><td style="padding:2px 8px;color:#888">goal ' + (x.kind === 'limit' ? '≤' : '') + x.goal.toLocaleString() + '</td><td style="padding:2px 0;color:' + (x.status === 'on track' ? '#2E7D32' : '#B5651D') + '">' + esc(x.status) + (x.daysOver ? ' · over ' + x.daysOver + 'd' : '') + '</td></tr>').join('');
+    out.innerHTML = '<div style="color:#333;font-size:12px;line-height:1.5">' +
+      '<div style="color:#666;margin-bottom:6px">' + (s.daysLogged || 0) + ' of 7 days logged · score ' + (s.score ?? '–') + '/100 · ' + new Date(j.generatedAt).toLocaleString() + (j.method === 'rules' ? ' · rule-based (AI unavailable)' : ' · ✨ AI') + '</div>' +
+      '<div style="margin-bottom:8px">' + esc(a.summary || '') + '</div>' +
+      (goals ? '<table style="font-size:11px;margin-bottom:8px">' + goals + '</table>' : '') +
+      ((a.flags || []).length ? '<div style="font-weight:700;margin-top:6px">Flags</div>' + a.flags.map(f => '<div style="margin:2px 0"><span style="color:' + (col[f.level] || '#555') + ';font-weight:700;text-transform:uppercase;font-size:10px">' + esc(f.level) + '</span> ' + esc(f.text) + '</div>').join('') : '') +
+      ((a.trends || []).length ? '<div style="font-weight:700;margin-top:6px">Trends</div><ul style="margin:2px 0;padding-left:16px">' + a.trends.map(t => '<li>' + esc(t) + '</li>').join('') + '</ul>' : '') +
+      ((a.followUps || []).length ? '<div style="font-weight:700;margin-top:6px">Suggested follow-ups</div><ol style="margin:2px 0;padding-left:16px">' + a.followUps.map(t => '<li>' + esc(t) + '</li>').join('') + '</ol>' : '') +
+      ((s.topSodiumFoods || []).length ? '<div style="font-weight:700;margin-top:6px">Top sodium sources</div><div>' + s.topSodiumFoods.map(f => esc(f.name) + ' (' + f.sodium.toLocaleString() + ' mg, ' + f.times + '×)').join(' · ') + '</div>' : '') +
+      (a.patientMessage ? '<div style="font-weight:700;margin-top:8px">Message for the patient</div><div id="nutr-weekly-msg" style="background:#F5F8FF;border-radius:6px;padding:8px;margin-top:3px">' + esc(a.patientMessage) + '</div><button onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById(\'nutr-weekly-msg\').innerText); this.textContent=\'Copied ✓\'" style="margin-top:5px;font-size:11px;padding:4px 9px;border-radius:5px;border:1px solid #ccc;background:#fff;cursor:pointer">Copy message</button>' : '') +
+      '<div style="font-size:10px;color:#999;margin-top:8px">AI-assisted summary of logged food data; review before acting. Not a diagnosis.</div></div>';
+  } catch (e) { out.textContent = 'Assessment unavailable right now.'; }
 }
 
 function _nutrGetPredScores(pid) {

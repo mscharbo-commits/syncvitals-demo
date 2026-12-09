@@ -87,6 +87,21 @@
   .topbar-name { font-size: 13px; color: rgba(255,255,255,0.8); }
 
   /* ── BOTTOM NAV ── */
+
+  /* ── AI coach ── */
+  .coach-fab { position: fixed; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom, 0)); z-index: 120; border: 0; border-radius: 28px;
+    background: var(--teal); color: #fff; font: inherit; font-weight: 700; font-size: 15px; padding: 12px 18px; box-shadow: 0 4px 14px rgba(0,0,0,.18); cursor: pointer; display: none; }
+  .coach-fab.show { display: block; }
+  .co-msgs { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 8px; }
+  .co-msg { max-width: 88%; padding: 10px 12px; border-radius: 14px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+  .co-msg.me { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 4px; }
+  .co-msg.ai { align-self: flex-start; background: var(--bg); border-bottom-left-radius: 4px; }
+  .co-msg.urgent { background: #FDECEA; color: #8A1C12; border: 2px solid #D93025; font-weight: 600; }
+  .co-msg a { display: block; margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--teal); }
+  .co-sugg { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .co-sugg button { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--card); border-radius: 99px; padding: 6px 10px; cursor: pointer; }
+  .co-goal { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 6px 0; font-size: 13px; }
+  .co-goal small { display: block; color: var(--muted); }
   .bottom-nav {
     position: fixed; bottom: 0; left: 0; right: 0; background: var(--card);
     border-top: 1px solid var(--border); display: flex; z-index: 100;
@@ -901,6 +916,7 @@ function launchApp(pid) {
   document.getElementById('topbar-avatar').textContent = p.initials;
   document.getElementById('s-login').classList.remove('active');
   document.getElementById('s-app').classList.add('active');
+  const fab = document.getElementById('coach-fab'); if (fab) fab.classList.add('show');
   renderDiary();
   console.log('[SyncVitals] Supabase library loaded:', typeof supabase !== 'undefined');
   Promise.all([svPullNutritionForPatient(pid), svPullNutritionPlan(pid)]).then(function () {
@@ -1532,6 +1548,99 @@ function _rcLog(key, meal) {
   pendingFood = food;
   const rule = checkFoodAgainstRules(food.name + ' ' + food.ingredients.join(' '), currentPid);
   if (rule) showFlagModal(food, rule); else openPortion(food);
+}
+
+
+// ══════════════════════════════════════════════════
+// AI COACH + WEEKLY CHECK-IN (FoodLens coach API; numbers computed from this patient's diary)
+// ══════════════════════════════════════════════════
+const COACH_API = FOODLENS_API + '/coach';
+let _coTab = 'chat', _coChat = [];
+function _coDays(pid) {
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 864e5).toISOString().split('T')[0];
+    const log = getLog(pid, d), t = calcTotals(log), items = [];
+    ['breakfast', 'lunch', 'dinner', 'snacks'].forEach(m => (log[m] || []).forEach(it => {
+      const k = (it.grams || 0) / (it.baseGrams || 100);
+      items.push({ name: it.name, meal: m, sodium: Math.round((it.sodium || 0) * k), calories: Math.round((it.cal || 0) * k) });
+    }));
+    days.push({ date: d, totals: { calories: t.calories, sodium: t.sodium, potassium: t.potassium, phosphorus: t.phosphorus, carbs: t.carbs, sugar: t.sugar, protein: t.protein }, items });
+  }
+  return days;
+}
+function _coContext() {
+  const p = PATIENTS[currentPid] || {}, g = getGoals(currentPid), plan = getNutrPlan(currentPid);
+  const days = _coDays(currentPid);
+  return {
+    firstName: (p.name || '').split(' ')[0], conditions: p.conditions || [],
+    goals: { calories: g.calories, sodium: g.sodium, potassium: g.potassium, phosphorus: g.phosphorus, carbs: g.carbs, sugar: g.sugar, protein: g.protein },
+    avoid: (plan && plan.goals && plan.goals.avoid) || p.avoid || null,
+    today: days[6].totals, days,
+  };
+}
+function openCoach() {
+  try { _coChat = JSON.parse(sessionStorage.getItem('sv_coach_' + currentPid) || '[]'); } catch (e) { _coChat = []; }
+  document.getElementById('modal-coach').classList.add('open'); coachTab(_coTab);
+}
+function closeCoach() { document.getElementById('modal-coach').classList.remove('open'); }
+function coachTab(t) {
+  _coTab = t;
+  document.getElementById('co-tab-chat').classList.toggle('active', t === 'chat');
+  document.getElementById('co-tab-week').classList.toggle('active', t === 'week');
+  document.getElementById('co-form').style.display = t === 'chat' ? 'flex' : 'none';
+  t === 'chat' ? _coRenderChat() : _coRenderWeek();
+}
+function _coMsg(m) {
+  const links = (m.recipes || []).map(r => `<a href="${_flEsc(r.url)}" target="_blank" rel="noopener">🍽 ${_flEsc(r.title)} · ${r.kcal} cal · ${r.sodiumMg}mg Na</a>`).join('');
+  return `<div class="co-msg ${m.role === 'user' ? 'me' : 'ai'}${m.urgent ? ' urgent' : ''}">${_flEsc(m.content)}${links}</div>`;
+}
+function _coRenderChat() {
+  const name = ((PATIENTS[currentPid] || {}).name || '').split(' ')[0];
+  const sugg = ['How am I doing on sodium this week?', 'What should I have for dinner?', 'Is soup okay for me?', 'Give me a low-sodium snack idea'];
+  const el = document.getElementById('co-body');
+  el.innerHTML = `<div class="co-msgs">${_coChat.length ? _coChat.map(_coMsg).join('') : `<div class="co-msg ai">Hi ${_flEsc(name)}! I can see your food log and your care plan goals. What would you like help with?</div>`}</div>
+    ${_coChat.length ? '' : `<div class="co-sugg">${sugg.map(t => `<button type="button" onclick="coachSend(this.textContent)">${_flEsc(t)}</button>`).join('')}</div>`}`;
+  el.scrollTop = el.scrollHeight;
+}
+async function coachSend(text) {
+  text = String(text || '').trim(); if (!text) return;
+  document.getElementById('co-input').value = '';
+  _coChat.push({ role: 'user', content: text }, { role: 'assistant', content: '…', pending: true }); _coRenderChat();
+  try {
+    const r = await fetch(COACH_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'chat', app: 'syncvitals', audience: 'patient', messages: _coChat.filter(m => !m.pending).map(({ role, content }) => ({ role, content })), context: _coContext() }) });
+    const j = await r.json(); _coChat.pop();
+    _coChat.push(j.status === 'ok' ? { role: 'assistant', content: j.reply, recipes: j.recipes, urgent: j.escalate } : { role: 'assistant', content: j.message || 'The coach is unavailable right now.' });
+  } catch (e) { _coChat.pop(); _coChat.push({ role: 'assistant', content: 'Couldn’t reach the coach. Please try again.' }); }
+  _coChat = _coChat.slice(-30); try { sessionStorage.setItem('sv_coach_' + currentPid, JSON.stringify(_coChat)); } catch (e) {}
+  if (_coTab === 'chat') _coRenderChat();
+}
+function _coRenderWeek() {
+  let w = null; try { w = JSON.parse(localStorage.getItem('sv_weekly_' + currentPid) || 'null'); } catch (e) {}
+  const el = document.getElementById('co-body');
+  if (!w) { el.innerHTML = `<div style="font-size:14px;color:var(--muted);margin:8px 0 12px">Your weekly check-in looks at the last 7 days of your food log against your care plan goals, and sets 3 small goals for next week.</div><button class="btn-primary teal" onclick="coachWeekly()">Get my weekly check-in</button>`; return; }
+  const a = w.assessment || {}, s = w.stats || {};
+  const rows = (s.goals || []).map(g => `<div class="settings-row"><div class="settings-label">${g.nutrient[0].toUpperCase() + g.nutrient.slice(1)}</div><div class="settings-val" style="color:${g.status === 'on track' ? 'var(--teal)' : '#B5651D'}">${g.average.toLocaleString()} / ${g.kind === 'limit' ? '≤' : ''}${g.goal.toLocaleString()} ${g.unit}</div></div>`).join('');
+  el.innerHTML = `<div style="font-size:18px;font-weight:700;color:var(--navy);line-height:1.25">${_flEsc(a.headline || '')}</div>
+    <div style="font-size:12px;color:var(--muted);margin:4px 0 10px">${new Date(w.generatedAt).toLocaleDateString()} · ${s.daysLogged || 0} of 7 days logged · score ${s.score ?? '–'}/100${w.method === 'rules' ? ' · basic check-in' : ''}</div>
+    ${rows ? `<div class="card" style="margin:0 0 10px;padding:10px 12px"><div class="card-title" style="margin-bottom:4px">Daily average vs goal</div>${rows}</div>` : ''}
+    ${(a.wins || []).length ? `<div class="card-title">What went well</div><ul style="margin:4px 0 10px;padding-left:18px;font-size:14px">${a.wins.map(x => `<li>${_flEsc(x)}</li>`).join('')}</ul>` : ''}
+    ${(a.watch || []).length ? `<div class="card-title">To work on</div><ul style="margin:4px 0 10px;padding-left:18px;font-size:14px">${a.watch.map(x => `<li>${_flEsc(x)}</li>`).join('')}</ul>` : ''}
+    ${(a.goals || []).length ? `<div class="card-title">Your goals for next week</div>${a.goals.map(g => `<div class="co-goal"><b>${_flEsc(g.goal)}</b><small>${_flEsc(g.why || '')}${g.how ? ' · Tip: ' + _flEsc(g.how) : ''}</small></div>`).join('')}` : ''}
+    ${(a.recipes || []).length ? `<div class="card-title" style="margin-top:10px">Recipes to try</div>${a.recipes.map(r => `<a href="${_flEsc(r.url)}" target="_blank" rel="noopener" style="display:block;font-size:14px;color:var(--teal);font-weight:600;margin:4px 0">🍽 ${_flEsc(r.title)} ↗</a>`).join('')}` : ''}
+    ${a.encouragement ? `<div style="margin:12px 0;font-weight:600;color:var(--navy)">${_flEsc(a.encouragement)}</div>` : ''}
+    <button class="btn-primary" style="margin-top:6px" onclick="coachWeekly()">Refresh check-in</button>`;
+}
+async function coachWeekly() {
+  const el = document.getElementById('co-body');
+  el.innerHTML = '<div style="text-align:center;color:var(--muted);padding:30px;font-size:14px">Looking back at your week…</div>';
+  try {
+    const r = await fetch(COACH_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'weekly', app: 'syncvitals', audience: 'patient', context: _coContext() }) });
+    const j = await r.json();
+    if (j.status !== 'ok') { el.innerHTML = `<div style="color:var(--muted);font-size:14px">${_flEsc(j.message || 'Something went wrong.')}</div>`; return; }
+    localStorage.setItem('sv_weekly_' + currentPid, JSON.stringify(j));
+  } catch (e) { el.innerHTML = '<div style="color:var(--muted);font-size:14px">Couldn’t reach the coach.</div>'; return; }
+  _coRenderWeek();
 }
 
 // Ingredient- and label-aware checks for exact products (name keywords can't see these):
@@ -2754,6 +2863,7 @@ async function confirmMedDose(scheduleId, time, status, medName) {
 function signOut() {
   currentPid = null;
   document.getElementById('s-app').classList.remove('active');
+  const fab = document.getElementById('coach-fab'); if (fab) fab.classList.remove('show');
   document.getElementById('s-login').classList.add('active');
   document.getElementById('login-pin').value = '';
 }
@@ -2773,6 +2883,29 @@ function showToast(msg) {
 // Portion confirmed via explicit Save button
 </script>
 <!-- ── FOOD FLAG WARNING MODAL ── -->
+<!-- ══════════════════════════════════════════════ -->
+<!-- AI COACH                                       -->
+<!-- ══════════════════════════════════════════════ -->
+<button class="coach-fab" id="coach-fab" onclick="openCoach()">💬 Coach</button>
+<div id="modal-coach" class="modal-overlay" onclick="if(event.target===this)closeCoach()">
+  <div class="modal-sheet" style="max-height:92vh;display:flex;flex-direction:column">
+    <div class="modal-handle"></div>
+    <div class="modal-header">
+      <div class="modal-title">Your coach</div>
+      <div class="tab-bar" style="margin-top:8px">
+        <button class="tab-btn active" id="co-tab-chat" onclick="coachTab('chat')">💬 Chat</button>
+        <button class="tab-btn" id="co-tab-week" onclick="coachTab('week')">📅 Weekly check-in</button>
+      </div>
+    </div>
+    <div class="modal-body" id="co-body" style="flex:1;overflow-y:auto"></div>
+    <form id="co-form" onsubmit="event.preventDefault();coachSend(document.getElementById('co-input').value)" style="display:flex;gap:8px;padding:10px 16px 14px;border-top:1px solid var(--border)">
+      <input id="co-input" placeholder="Ask your coach…" autocomplete="off" maxlength="1000" style="flex:1;padding:11px 12px;border:1.5px solid var(--border);border-radius:10px;font:inherit;font-size:15px">
+      <button class="btn-primary teal" style="width:auto;padding:0 16px;margin:0">Send</button>
+    </form>
+    <div style="font-size:10px;color:var(--muted);text-align:center;padding:0 16px 10px">AI coach · not medical advice · for symptoms call your care team, or 911 in an emergency</div>
+  </div>
+</div>
+
 <div id="modal-flag" class="modal-overlay">
   <div class="modal-sheet" style="max-height:70vh">
     <div class="modal-handle"></div>
